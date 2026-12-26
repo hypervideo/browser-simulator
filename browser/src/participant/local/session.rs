@@ -644,6 +644,149 @@ fn chrome_arg_value(key: &str, value: impl std::fmt::Display) -> String {
     format!("{key}={value}")
 }
 
+fn drive_browser_events(
+    name: &str,
+    mut handler: Handler,
+    termination_tx: watch::Sender<Option<DriverTermination>>,
+    closing: Arc<AtomicBool>,
+) -> JoinHandle<()> {
+    let participant_name = name.to_string();
+    tokio::spawn(async move {
+        while let Some(event) = handler.next().await {
+            if let Err(err) = event {
+                if closing.load(Ordering::SeqCst) {
+                    debug!(
+                        participant = %participant_name,
+                        "Browser event handler stopped during shutdown: {err:?}"
+                    );
+                    break;
+                }
+
+                if err.to_string().contains("ResetWithoutClosingHandshake") {
+                    warn!(participant = %participant_name, "Browser unexpectedly closed");
+                    signal_termination(
+                        &termination_tx,
+                        DriverTermination::new("warn", "Browser unexpectedly closed"),
+                    );
+                    break;
+                }
+
+                error!(participant = %participant_name, "error in browser handler: {err:?}");
+                signal_termination(
+                    &termination_tx,
+                    DriverTermination::new("error", format!("error in browser handler: {err:?}")),
+                );
+                break;
+            }
+        }
+
+        debug!(participant = %participant_name, "Browser event handler stopped");
+    })
+}
+
+async fn drive_detached_target_events(
+    name: &str,
+    browser: &mut Browser,
+    termination_tx: watch::Sender<Option<DriverTermination>>,
+    closing: Arc<AtomicBool>,
+) -> Result<JoinHandle<()>> {
+    let participant_name = Arc::new(name.to_string());
+    let mut detached_event = browser
+        .event_listener::<EventDetachedFromTarget>()
+        .await
+        .context("failed to create detached target event listener")?;
+
+    Ok(tokio::spawn(async move {
+        if detached_event.next().await.is_some() {
+            if closing.load(Ordering::SeqCst) {
+                debug!(participant = %participant_name, "Browser target detached during shutdown");
+                return;
+            }
+
+            warn!(participant = %participant_name, "Browser unexpectedly closed");
+            signal_termination(
+                &termination_tx,
+                DriverTermination::new("warn", "Browser unexpectedly closed"),
+            );
+        }
+    }))
+}
+
+fn signal_termination(termination_tx: &watch::Sender<Option<DriverTermination>>, termination: DriverTermination) {
+    if termination_tx.borrow().is_none() {
+        let _ = termination_tx.send(Some(termination));
+    }
+}
+
+async fn create_page(launch_spec: &ParticipantLaunchSpec, browser: &mut Browser) -> Result<Page> {
+    // Frontend automation must install credentials before the first room navigation.
+    // about:blank has no HTTP response to wait for.
+    let page = if let Ok(Some(page)) = browser
+        .pages()
+        .await
+        .context("failed to get pages")
+        .map(|pages| pages.into_iter().next())
+    {
+        page.goto("about:blank").await.context("failed to open blank page")?;
+        page
+    } else {
+        browser
+            .new_page("about:blank")
+            .await
+            .context("failed to create new page")?
+    };
+
+    debug!(
+        participant = %launch_spec.username,
+        "Prepared blank page"
+    );
+
+    Ok(page)
+}
+
+async fn create_page_retry(launch_spec: &ParticipantLaunchSpec, browser: &mut Browser) -> Result<Page> {
+    let mut backoff = PageRetryBackoff::default();
+    let mut attempt = 0;
+    loop {
+        backoff.sleep().await;
+        match create_page(launch_spec, browser).await {
+            Ok(page) => return Ok(page),
+            Err(_) if attempt < 5 => {
+                attempt += 1;
+                backoff.arm();
+                warn!(
+                    participant = %launch_spec.username,
+                    ?attempt,
+                    "Failed to create a new page, retrying..."
+                );
+            }
+            Err(err) => return Err(err),
+        }
+    }
+}
+
+#[derive(Default)]
+struct PageRetryBackoff {
+    delay: Option<Duration>,
+}
+
+impl PageRetryBackoff {
+    fn arm(&mut self) {
+        if self.delay.is_none() {
+            self.delay = Some(Duration::from_millis(50));
+        }
+    }
+
+    async fn sleep(&mut self) {
+        let Some(delay) = self.delay else {
+            return;
+        };
+
+        tokio::time::sleep(delay).await;
+        self.delay = Some((delay.mul_f64(1.5)).min(Duration::from_secs(3)));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1055,148 +1198,5 @@ mod tests {
             entry.text,
             "Failed to load resource: 404 @ https://example.com/missing.js [network]"
         );
-    }
-}
-
-fn drive_browser_events(
-    name: &str,
-    mut handler: Handler,
-    termination_tx: watch::Sender<Option<DriverTermination>>,
-    closing: Arc<AtomicBool>,
-) -> JoinHandle<()> {
-    let participant_name = name.to_string();
-    tokio::spawn(async move {
-        while let Some(event) = handler.next().await {
-            if let Err(err) = event {
-                if closing.load(Ordering::SeqCst) {
-                    debug!(
-                        participant = %participant_name,
-                        "Browser event handler stopped during shutdown: {err:?}"
-                    );
-                    break;
-                }
-
-                if err.to_string().contains("ResetWithoutClosingHandshake") {
-                    warn!(participant = %participant_name, "Browser unexpectedly closed");
-                    signal_termination(
-                        &termination_tx,
-                        DriverTermination::new("warn", "Browser unexpectedly closed"),
-                    );
-                    break;
-                }
-
-                error!(participant = %participant_name, "error in browser handler: {err:?}");
-                signal_termination(
-                    &termination_tx,
-                    DriverTermination::new("error", format!("error in browser handler: {err:?}")),
-                );
-                break;
-            }
-        }
-
-        debug!(participant = %participant_name, "Browser event handler stopped");
-    })
-}
-
-async fn drive_detached_target_events(
-    name: &str,
-    browser: &mut Browser,
-    termination_tx: watch::Sender<Option<DriverTermination>>,
-    closing: Arc<AtomicBool>,
-) -> Result<JoinHandle<()>> {
-    let participant_name = Arc::new(name.to_string());
-    let mut detached_event = browser
-        .event_listener::<EventDetachedFromTarget>()
-        .await
-        .context("failed to create detached target event listener")?;
-
-    Ok(tokio::spawn(async move {
-        if detached_event.next().await.is_some() {
-            if closing.load(Ordering::SeqCst) {
-                debug!(participant = %participant_name, "Browser target detached during shutdown");
-                return;
-            }
-
-            warn!(participant = %participant_name, "Browser unexpectedly closed");
-            signal_termination(
-                &termination_tx,
-                DriverTermination::new("warn", "Browser unexpectedly closed"),
-            );
-        }
-    }))
-}
-
-fn signal_termination(termination_tx: &watch::Sender<Option<DriverTermination>>, termination: DriverTermination) {
-    if termination_tx.borrow().is_none() {
-        let _ = termination_tx.send(Some(termination));
-    }
-}
-
-async fn create_page(launch_spec: &ParticipantLaunchSpec, browser: &mut Browser) -> Result<Page> {
-    // Frontend automation must install credentials before the first room navigation.
-    // about:blank has no HTTP response to wait for.
-    let page = if let Ok(Some(page)) = browser
-        .pages()
-        .await
-        .context("failed to get pages")
-        .map(|pages| pages.into_iter().next())
-    {
-        page.goto("about:blank").await.context("failed to open blank page")?;
-        page
-    } else {
-        browser
-            .new_page("about:blank")
-            .await
-            .context("failed to create new page")?
-    };
-
-    debug!(
-        participant = %launch_spec.username,
-        "Prepared blank page"
-    );
-
-    Ok(page)
-}
-
-async fn create_page_retry(launch_spec: &ParticipantLaunchSpec, browser: &mut Browser) -> Result<Page> {
-    let mut backoff = PageRetryBackoff::default();
-    let mut attempt = 0;
-    loop {
-        backoff.sleep().await;
-        match create_page(launch_spec, browser).await {
-            Ok(page) => return Ok(page),
-            Err(_) if attempt < 5 => {
-                attempt += 1;
-                backoff.arm();
-                warn!(
-                    participant = %launch_spec.username,
-                    ?attempt,
-                    "Failed to create a new page, retrying..."
-                );
-            }
-            Err(err) => return Err(err),
-        }
-    }
-}
-
-#[derive(Default)]
-struct PageRetryBackoff {
-    delay: Option<Duration>,
-}
-
-impl PageRetryBackoff {
-    fn arm(&mut self) {
-        if self.delay.is_none() {
-            self.delay = Some(Duration::from_millis(50));
-        }
-    }
-
-    async fn sleep(&mut self) {
-        let Some(delay) = self.delay else {
-            return;
-        };
-
-        tokio::time::sleep(delay).await;
-        self.delay = Some((delay.mul_f64(1.5)).min(Duration::from_secs(3)));
     }
 }

@@ -83,6 +83,64 @@ enum Command {
     Cf(cf::CfArgs),
 }
 
+#[derive(clap::Args, Debug, Clone)]
+pub struct CredentialsArgs {
+    /// Base URL of the hyper server
+    #[clap(long = "url", value_name = "URL", default_value = "http://localhost:8081")]
+    pub base_url: url::Url,
+
+    /// Username for the guest account
+    #[clap(long, value_name = "USERNAME", default_value = "browser-simulator user")]
+    pub user: String,
+}
+
+#[tokio::main]
+async fn main() -> eyre::Result<()> {
+    errors::init()?;
+
+    let CliArgs { command, logging } = CliArgs::parse();
+
+    match command {
+        None => {
+            let args = TuiArgs::default();
+            start_tui(args, logging_filter_from_env(logging)).await
+        }
+        Some(Command::Tui(args)) => start_tui(args, logging_filter_from_env(logging)).await,
+        Some(Command::Headless(args)) => {
+            let code = headless::run(args, logging_filter_from_env(logging)).await?;
+            std::process::exit(code);
+        }
+        Some(Command::Credentials(args)) => run_credentials(args, logging_filter_from_env(logging)).await,
+        Some(Command::Aws(args)) => aws::run(args, logging_filter_from_env(logging)).await,
+        Some(Command::Cf(args)) => cf::run(args, logging_filter_from_env(logging)).await,
+    }
+}
+
+async fn run_credentials(CredentialsArgs { base_url, user }: CredentialsArgs, filter: EnvFilter) -> eyre::Result<()> {
+    registry()
+        .with(
+            fmt::layer()
+                .with_writer(std::io::stderr)
+                .with_span_events(fmt::format::FmtSpan::CLOSE)
+                .with_filter(filter),
+        )
+        .with(tracing_error::ErrorLayer::default())
+        .init();
+
+    let config = client_simulator_config::Config::new(Default::default()).context("Failed to create config")?;
+    let participants_store = client_simulator_browser::participant::ParticipantStore::new(config.data_dir());
+    let credentials = participants_store
+        .credentials()
+        .give_or_fetch_credentials(base_url, user)
+        .await
+        .context("Failed to fetch first-party credentials")?;
+    let json = credentials.stored_credentials_json()?;
+
+    println!("{json}");
+
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -366,62 +424,4 @@ mod tests {
             other => panic!("expected aws setup-auth, got {other:?}"),
         }
     }
-}
-
-#[derive(clap::Args, Debug, Clone)]
-pub struct CredentialsArgs {
-    /// Base URL of the hyper server
-    #[clap(long = "url", value_name = "URL", default_value = "http://localhost:8081")]
-    pub base_url: url::Url,
-
-    /// Username for the guest account
-    #[clap(long, value_name = "USERNAME", default_value = "browser-simulator user")]
-    pub user: String,
-}
-
-#[tokio::main]
-async fn main() -> eyre::Result<()> {
-    errors::init()?;
-
-    let CliArgs { command, logging } = CliArgs::parse();
-
-    match command {
-        None => {
-            let args = TuiArgs::default();
-            start_tui(args, logging_filter_from_env(logging)).await
-        }
-        Some(Command::Tui(args)) => start_tui(args, logging_filter_from_env(logging)).await,
-        Some(Command::Headless(args)) => {
-            let code = headless::run(args, logging_filter_from_env(logging)).await?;
-            std::process::exit(code);
-        }
-        Some(Command::Credentials(args)) => run_credentials(args, logging_filter_from_env(logging)).await,
-        Some(Command::Aws(args)) => aws::run(args, logging_filter_from_env(logging)).await,
-        Some(Command::Cf(args)) => cf::run(args, logging_filter_from_env(logging)).await,
-    }
-}
-
-async fn run_credentials(CredentialsArgs { base_url, user }: CredentialsArgs, filter: EnvFilter) -> eyre::Result<()> {
-    registry()
-        .with(
-            fmt::layer()
-                .with_writer(std::io::stderr)
-                .with_span_events(fmt::format::FmtSpan::CLOSE)
-                .with_filter(filter),
-        )
-        .with(tracing_error::ErrorLayer::default())
-        .init();
-
-    let config = client_simulator_config::Config::new(Default::default()).context("Failed to create config")?;
-    let participants_store = client_simulator_browser::participant::ParticipantStore::new(config.data_dir());
-    let credentials = participants_store
-        .credentials()
-        .give_or_fetch_credentials(base_url, user)
-        .await
-        .context("Failed to fetch first-party credentials")?;
-    let json = credentials.stored_credentials_json()?;
-
-    println!("{json}");
-
-    Ok(())
 }

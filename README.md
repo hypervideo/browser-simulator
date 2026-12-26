@@ -89,7 +89,6 @@ repository's submodule pointer and make any matching Rust client changes. Worker
 deployment remains owned by the Cloudflare worker repository.
 
 GitHub Actions needs the repository secret
-`CLOUDFLARE_BROWSER_SIMULATOR_READ_TOKEN` set to a read-only token that can
-fetch both this repository and the private worker submodule. Full lint/test CI is
-skipped for untrusted fork pull requests because that secret is not exposed
-there.
+`CLOUDFLARE_BROWSER_SIMULATOR_DEPLOY_KEY`, the private half of a read-only deploy
+key of the private worker submodule. Full lint/test CI is skipped for untrusted
+fork pull requests because that secret is not exposed there.

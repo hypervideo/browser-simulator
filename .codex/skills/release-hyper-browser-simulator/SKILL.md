@@ -31,7 +31,7 @@ Homebrew:
 - Release artifacts are hosted on GitHub.
 - Formulae are pushed to `hypervideo/homebrew-tap`.
 - CI needs the `HOMEBREW_TAP_TOKEN` secret on `hypervideo/browser-simulator`.
-- CI and release checkouts need the `CLOUDFLARE_BROWSER_SIMULATOR_READ_TOKEN` secret on `hypervideo/browser-simulator`; it must be a read-only token that can fetch this public repo and the private `hypervideo/cloudflare-browser-simulator` submodule.
+- CI and release checkouts need the `CLOUDFLARE_BROWSER_SIMULATOR_DEPLOY_KEY` secret on `hypervideo/browser-simulator`; it is the private half of a read-only deploy key of the private `hypervideo/cloudflare-browser-simulator` submodule.
 - Prerelease tags do not publish to Homebrew unless `publish-prereleases` is enabled.
 
 Cloudflare worker submodule:
@@ -118,7 +118,7 @@ gh run list --repo hypervideo/browser-simulator --workflow Release --limit 10
 gh release view vX.Y.Z --repo hypervideo/browser-simulator
 ```
 
-If release checkout fails while fetching `cloudflare-browser-simulator`, confirm `CLOUDFLARE_BROWSER_SIMULATOR_READ_TOKEN` exists and can read the private worker repo, and confirm the pinned submodule commit has been pushed.
+If release checkout fails while fetching `cloudflare-browser-simulator`, confirm `CLOUDFLARE_BROWSER_SIMULATOR_DEPLOY_KEY` exists and its deploy key is still listed in the private worker repo, and confirm the pinned submodule commit has been pushed.
 
 Check the Homebrew tap formula:
 

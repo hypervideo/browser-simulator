@@ -76,7 +76,7 @@ jobs:
         with:
           persist-credentials: false
           submodules: recursive
-          token: ${{ secrets.CLOUDFLARE_BROWSER_SIMULATOR_READ_TOKEN }}
+          ssh-key: ${{ secrets.CLOUDFLARE_BROWSER_SIMULATOR_DEPLOY_KEY }}
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
